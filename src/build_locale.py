@@ -107,21 +107,36 @@ def get_locale_name (name):
 
 def convert_utf16toutf8 (path):
 	with open (path, 'rb') as F:
-		text = F.read ()
-		enc = chardet.detect (text).get ('encoding')
+		raw = F.read ()
 
-		if enc and enc.lower () != 'utf-8':
-			try:
-				text = text.decode (enc)
-				text = text.encode ('utf-8')
+	# Detect encoding: BOM first (reliable), chardet only as a fallback.
+	# chardet is unreliable for short / RTL / BOM-less UTF-16 streams: it often
+	# returns None / ascii / utf-8 for them, so such files were silently skipped
+	# here and later re-read with utf_8_sig, producing the mojibake in the .lng.
+	if raw.startswith (codecs.BOM_UTF8):
+		return  # already UTF-8 with BOM: nothing to convert
 
-				with open (path, 'wb') as f:
-					f.write (text)
-					f.close ()
-			except:
-				log_status (status.ERROR, 'Error in file name %s!' % path)
-		#else:
-		#	print ('File %s already in %s and did not require conversion!' % (path, enc))
+	if raw.startswith (codecs.BOM_UTF16_LE) or raw.startswith (codecs.BOM_UTF16_BE):
+		enc = 'utf-16'
+	else:
+		enc = chardet.detect (raw).get ('encoding')
+
+		# BOM-less UTF-16 has alternating null bytes; if chardet guessed
+		# ascii/utf-8/None but nulls are present, force a UTF-16 read.
+		if (not enc or enc.lower () in ('ascii', 'utf-8')) and b'\x00' in raw[:1024]:
+			enc = 'utf-16-le'
+
+	if enc and enc.lower () not in ('utf-8', 'ascii'):
+		try:
+			text = raw.decode (enc)
+			text = text.lstrip ('\ufeff')  # drop a stray BOM decoded as a char
+			text = text.encode ('utf-8')
+
+			with open (path, 'wb') as f:
+				f.write (text)
+				f.close ()
+		except:
+			log_status (status.ERROR, 'Error in file name %s!' % path)
 
 parser = argparse.ArgumentParser (add_help=False, description='Build project locale.')
 parser.add_argument ('--name-short', help='project short name', required=True)
@@ -329,6 +344,7 @@ for name in i18n_files:
 
 	locale_name = os.path.splitext (name)[0]
 	locale_path = os.path.join (I18N_DIRECTORY, name)
+	convert_utf16toutf8 (locale_path)
 	locale_sname = locale_name
 	locale_sname = get_locale_name (locale_name)
 
@@ -424,6 +440,8 @@ if os.path.isfile (LOCALE_FILE):
 	os.chmod (LOCALE_FILE, stat.S_IWRITE)
 
 try:
+	# 'utf-16' writes a UTF-16 LE stream WITH BOM (FF FE) -> exactly what the
+	# Mem Reduct C/C++ loader expects. Switching this to utf-8 makes CJK show as tofu.
 	lng_file = open (LOCALE_FILE, 'w', encoding='utf-16', newline='\r\n')
 	lng_file.write (lng_content)
 	lng_file.close ()

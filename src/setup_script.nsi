@@ -87,6 +87,34 @@ RequestExecutionLevel admin
 
 !define DEBUG `System::Call kernel32::OutputDebugString(ts)`
 
+; ===== 可选：刷新图标缓存 + 重启 explorer =====
+; 仅当 build_package.py 传入 /DREFRESH_ICON_CACHE=1 时才编译进去
+!ifdef REFRESH_ICON_CACHE
+  !macro RefreshIconCache
+    ClearErrors
+    FileOpen $9 "$TEMP\__refresh_icon.ps1" w
+    ${If} ${Errors}
+      Goto +8
+    ${EndIf}
+    FileWrite $9 'Stop-Process -Name explorer -Force$\r$\n'
+    FileWrite $9 '$path = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\TrayNotify"$\r$\n'
+    FileWrite $9 'Remove-ItemProperty -Path $path -Name IconStreams -ErrorAction SilentlyContinue$\r$\n'
+    FileWrite $9 'Remove-ItemProperty -Path $path -Name PastIconsStream -ErrorAction SilentlyContinue$\r$\n'
+    FileWrite $9 'Start-Process explorer.exe$\r$\n'
+    FileClose $9
+
+    nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$TEMP\__refresh_icon.ps1"'
+    Delete "$TEMP\__refresh_icon.ps1"
+
+    ; 给 explorer 一点重启时间，避免紧接着的启动/桌面操作踩到空档
+    Sleep 1200
+  !macroend
+!else
+  ; 没开启该选项时宏展开为空，零开销
+  !macro RefreshIconCache
+  !macroend
+!endif
+
 !macro CloseInstances
 	SetPluginUnload alwaysoff
 
@@ -376,6 +404,8 @@ Section "Uninstall"
 	Delete "$INSTDIR\Uninstall.exe"
 
 	RMDir "$INSTDIR"
+
+	!insertmacro RefreshIconCache     ; 卸载后刷新图标缓存
 SectionEnd
 
 Function CreateUninstallEntry
@@ -394,6 +424,8 @@ Function CreateUninstallEntry
 FunctionEnd
 
 Function RunApplication
+	!insertmacro RefreshIconCache     ; 启动前刷新图标缓存
+
 	${If} ${FileExists} $INSTDIR\${APP_NAME_SHORT}.exe
 		Exec '"$INSTDIR\${APP_NAME_SHORT}.exe"'
 	${EndIf}
